@@ -1,0 +1,899 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Passport Photo Generator</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.0.0/dist/tf.min.js"></script>
+    <!-- The 'tfjs' runtime is used (not 'mediapipe') because the MediaPipe WASM+GL
+         pipeline silently returns no faces in Firefox, which rejects its readPixels
+         format. The tfjs runtime can run on the CPU backend, which works in every
+         browser. tf.min.js bundles both the webgl and cpu backends. -->
+    <script
+        src="https://cdn.jsdelivr.net/npm/@tensorflow-models/face-landmarks-detection@1.0.2/dist/face-landmarks-detection.min.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: #f5f7fa;
+            line-height: 1.6;
+            color: #2c3e50;
+        }
+
+        .header {
+            background: #1e3a8a;
+            color: white;
+            padding: 1rem 0;
+            text-align: center;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+        }
+
+        .header h1 {
+            font-size: 1.8rem;
+            font-weight: 600;
+            margin-bottom: 0.2rem;
+        }
+
+        .header p {
+            font-size: 0.9rem;
+            opacity: 0.9;
+        }
+
+        .container {
+            max-width: 600px;
+            margin: 1rem auto;
+            background: white;
+            border-radius: 8px;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+            overflow: hidden;
+        }
+
+        .page {
+            display: none;
+            padding: 2rem 1.5rem;
+            min-height: calc(100vh - 200px);
+        }
+
+        .page.active {
+            display: block;
+        }
+
+        .page-header {
+            text-align: center;
+            margin-bottom: 1.5rem;
+            padding-bottom: 1rem;
+            border-bottom: 2px solid #e5e7eb;
+        }
+
+        .page-header h2 {
+            font-size: 1.3rem;
+            color: #1e3a8a;
+            margin-bottom: 0.3rem;
+        }
+
+        .page-header p {
+            color: #6b7280;
+            font-size: 0.9rem;
+        }
+
+        .form-section {
+            margin: 2rem 0;
+        }
+
+        .passport-options {
+            display: grid;
+            gap: 0.75rem;
+            margin: 1.5rem 0;
+        }
+
+        .passport-option {
+            border: 2px solid #e5e7eb;
+            border-radius: 8px;
+            padding: 1rem;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            background: white;
+        }
+
+        .passport-option:hover {
+            border-color: #1e3a8a;
+            background: #f8fafc;
+        }
+
+        .passport-option.selected {
+            border-color: #1e3a8a;
+            background: #eff6ff;
+        }
+
+        .passport-option h3 {
+            font-size: 1rem;
+            color: #1e3a8a;
+            margin-bottom: 0.3rem;
+        }
+
+        .passport-option p {
+            color: #6b7280;
+            font-size: 0.8rem;
+        }
+
+        .upload-zone {
+            border: 3px dashed #cbd5e1;
+            border-radius: 8px;
+            padding: 3rem 1rem;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            background: #f8fafc;
+            margin: 2rem 0;
+        }
+
+        .upload-zone:hover,
+        .upload-zone.dragover {
+            border-color: #1e3a8a;
+            background: #eff6ff;
+        }
+
+        .upload-icon {
+            width: 64px;
+            height: 64px;
+            margin: 0 auto 1rem;
+            background: #e5e7eb;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.5rem;
+            color: #6b7280;
+        }
+
+        .upload-zone:hover .upload-icon {
+            background: #1e3a8a;
+            color: white;
+        }
+
+        .security-notice {
+            background: #ecfdf5;
+            border: 1px solid #d1fae5;
+            border-radius: 8px;
+            padding: 0.75rem;
+            margin: 1rem 0;
+        }
+
+        .security-notice h4 {
+            color: #065f46;
+            font-size: 0.8rem;
+            margin-bottom: 0.3rem;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        .security-notice p {
+            color: #047857;
+            font-size: 0.75rem;
+        }
+
+        .preview-container {
+            text-align: center;
+            margin: 2rem 0;
+        }
+
+        .preview-image {
+            max-width: 100%;
+            max-height: 400px;
+            border-radius: 8px;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+            margin-bottom: 1rem;
+        }
+
+        .result-container {
+            text-align: center;
+            margin: 2rem 0;
+        }
+
+        .passport-canvas {
+            max-width: 100%;
+            border-radius: 8px;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+            margin-bottom: 1rem;
+        }
+
+        .button-group {
+            display: flex;
+            flex-direction: column;
+            gap: 1rem;
+            margin-top: 2rem;
+        }
+
+        .btn {
+            padding: 0.75rem 1.5rem;
+            border-radius: 6px;
+            font-size: 0.95rem;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            text-decoration: none;
+            display: inline-block;
+            text-align: center;
+            border: none;
+        }
+
+        .btn-primary {
+            background: #1e3a8a;
+            color: white;
+        }
+
+        .btn-primary:hover {
+            background: #1e40af;
+        }
+
+        .btn-secondary {
+            background: #f3f4f6;
+            color: #374151;
+            border: 1px solid #d1d5db;
+        }
+
+        .btn-secondary:hover {
+            background: #e5e7eb;
+        }
+
+        .btn-success {
+            background: #059669;
+            color: white;
+        }
+
+        .btn-success:hover {
+            background: #047857;
+        }
+
+        .loading {
+            display: none;
+            text-align: center;
+            padding: 2rem;
+        }
+
+        .loading.active {
+            display: block;
+        }
+
+        .spinner {
+            border: 3px solid #f3f4f6;
+            border-top: 3px solid #1e3a8a;
+            border-radius: 50%;
+            width: 32px;
+            height: 32px;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 1rem;
+        }
+
+        @keyframes spin {
+            0% {
+                transform: rotate(0deg);
+            }
+
+            100% {
+                transform: rotate(360deg);
+            }
+        }
+
+        .error {
+            background: #fef2f2;
+            border: 1px solid #fecaca;
+            color: #b91c1c;
+            padding: 1rem;
+            border-radius: 6px;
+            margin: 1rem 0;
+            display: none;
+        }
+
+        .saved-session {
+            background: #eff6ff;
+            border: 1px solid #bfdbfe;
+            color: #1e40af;
+            padding: 1rem;
+            border-radius: 8px;
+            margin: 1rem 0;
+        }
+
+        .warning {
+            background: #fef3c7;
+            border: 1px solid #fbbf24;
+            color: #92400e;
+            padding: 1rem;
+            border-radius: 6px;
+            margin: 1rem 0;
+            display: none;
+        }
+
+        .progress-bar {
+            background: #e5e7eb;
+            height: 4px;
+            border-radius: 2px;
+            overflow: hidden;
+            margin-bottom: 2rem;
+        }
+
+        .progress-fill {
+            background: #1e3a8a;
+            height: 100%;
+            transition: width 0.3s ease;
+        }
+
+        @media (max-width: 640px) {
+            .container {
+                margin: 0.5rem;
+                border-radius: 0;
+            }
+
+            .page {
+                padding: 1.5rem 1rem;
+                min-height: calc(100vh - 150px);
+            }
+
+            .button-group {
+                gap: 0.75rem;
+            }
+        }
+
+        .hidden {
+            display: none !important;
+        }
+    </style>
+</head>
+
+<body>
+    <header class="header">
+        <h1>Secure Passport Photo Generator</h1>
+    </header>
+
+    <div class="container">
+        <!-- Welcome & Passport Type Selection Page -->
+        <div class="page active" id="page-welcome">
+            <div class="page-header">
+                <h2>Generate Your Passport Photo</h2>
+                <p>Create compliant passport photos using secure local AI technology</p>
+            </div>
+
+            <div class="passport-options">
+                <div class="passport-option" onclick="selectPassportType('eu')">
+                    <h3>European Union Passport</h3>
+                    <p>35mm × 45mm format • EU compliant</p>
+                </div>
+                <div class="passport-option" onclick="selectPassportType('us')">
+                    <h3>United States Passport</h3>
+                    <p>2" × 2" format • US State Department compliant</p>
+                </div>
+            </div>
+
+            <div class="security-notice">
+                <h4>🔒 Privacy & Security</h4>
+                <p>All processing occurs locally in your browser. Your photos never leave your device and remain
+                    completely private.</p>
+            </div>
+        </div>
+
+        <!-- Image Upload Page -->
+        <div class="page" id="page-upload">
+            <div class="progress-bar">
+                <div class="progress-fill" style="width: 50%"></div>
+            </div>
+
+            <div class="page-header">
+                <h2>Upload Your Photograph</h2>
+                <p>Please provide a high-quality digital photograph</p>
+            </div>
+
+            <div class="upload-zone" onclick="document.getElementById('fileInput').click()">
+                <div class="upload-icon">📤</div>
+                <h3>Select Image File</h3>
+                <p>Click here or drag and drop your photo<br>Supported formats: JPG, PNG, WebP</p>
+                <input type="file" id="fileInput" accept="image/*" style="display: none;">
+            </div>
+
+            <div class="security-notice">
+                <h4>🔒 Data Security</h4>
+                <p>Your photograph is processed entirely within your browser. No data is transmitted to external
+                    servers.</p>
+            </div>
+
+            <div class="button-group">
+                <button class="btn btn-secondary" onclick="goToPage('page-welcome')">← Previous</button>
+            </div>
+        </div>
+
+        <!-- Preview & Confirmation Page -->
+        <div class="page" id="page-preview">
+            <div class="progress-bar">
+                <div class="progress-fill" style="width: 75%"></div>
+            </div>
+
+            <div class="page-header">
+                <h2>Confirm Your Photograph</h2>
+                <p>Please verify this is the correct image for processing</p>
+            </div>
+
+            <div class="preview-container">
+                <img id="previewImage" class="preview-image" src="" alt="Preview">
+            </div>
+
+            <div class="button-group">
+                <button class="btn btn-primary" onclick="processPhoto()">Process Photograph</button>
+                <button class="btn btn-secondary" onclick="location.reload()">Use Different Photo</button>
+            </div>
+
+            <div class="loading" id="loading">
+                <div class="spinner"></div>
+                <p><strong>Processing your photograph...</strong><br>Our AI is analyzing facial features and applying
+                    passport standards</p>
+            </div>
+
+            <div class="error" id="error"></div>
+            <div class="warning" id="warning"></div>
+        </div>
+
+        <!-- Results Page -->
+        <div class="page" id="page-result">
+            <div class="progress-bar">
+                <div class="progress-fill" style="width: 100%"></div>
+            </div>
+
+            <div class="page-header">
+                <h2>Passport Photo Generated</h2>
+                <p>Your passport photograph is ready for download</p>
+            </div>
+
+            <div class="result-container">
+                <canvas id="passportCanvas" class="passport-canvas"></canvas>
+
+                <div class="security-notice">
+                    <h4>📋 Compliance Information</h4>
+                    <p>This photograph has been automatically processed to meet official passport requirements including
+                        proper sizing and positioning.</p>
+                </div>
+            </div>
+
+            <div class="button-group">
+                <button class="btn btn-success" onclick="downloadPhoto()">Download Passport Photo</button>
+                <button class="btn btn-secondary" onclick="location.reload()">Create Another Photo</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let faceDetector;
+        let originalImage;
+        let processedImage;
+        let selectedPassportType;
+        let finalPhotoData;
+
+        // Passport specifications
+        const passportSpecs = {
+            eu: {
+                width: 413,  // 35mm at 300 DPI
+                height: 531, // 45mm at 300 DPI
+                name: "EU Passport",
+                faceHeightRatio: 0.75,
+                faceHeightMM: 33.75
+            },
+            us: {
+                width: 600,  // 2 inches at 300 DPI
+                height: 600, // 2 inches at 300 DPI
+                name: "US Passport",
+                faceHeightRatio: 0.595,
+                faceHeightMM: 30
+            }
+        };
+
+        // Initialize app
+        window.addEventListener('load', async function () {
+            await initializeFaceDetection();
+            setupDragAndDrop();
+        });
+
+        // Create a face-mesh detector on whichever TF.js backend is currently active.
+        // refineLandmarks is off because we only need an overall face bounding box, and
+        // skipping the heavier attention mesh keeps CPU-backend inference fast enough.
+        async function createFaceDetector() {
+            return faceLandmarksDetection.createDetector(
+                faceLandmarksDetection.SupportedModels.MediaPipeFaceMesh,
+                {
+                    runtime: 'tfjs',
+                    maxFaces: 1,
+                    refineLandmarks: false
+                }
+            );
+        }
+
+        // Run a throwaway detection so TF.js compiles its shaders now. On a broken WebGL
+        // backend this throws here (where we can catch it and fall back) instead of
+        // failing mid-request when the user processes their photo.
+        async function warmUpDetector(detector) {
+            const probeCanvas = document.createElement('canvas');
+            probeCanvas.width = probeCanvas.height = 128;
+            await detector.estimateFaces(probeCanvas, {
+                flipHorizontal: false,
+                staticImageMode: true
+            });
+        }
+
+        async function initializeFaceDetection() {
+            // Prefer WebGL for speed, but some browsers/GPUs (notably Firefox on macOS)
+            // can't compile TF.js's WebGL shaders. The warm-up surfaces that failure so we
+            // can fall back to the slower-but-universal CPU backend and still work anywhere.
+            try {
+                tf.env().set('WEBGL_MAX_TEXTURE_SIZE', 4096);
+                tf.env().set('WEBGL_PACK', false); // avoids the broken packed-shader path
+                await tf.setBackend('webgl');
+                await tf.ready();
+                faceDetector = await createFaceDetector();
+                await warmUpDetector(faceDetector);
+            } catch (webglError) {
+                console.warn('WebGL backend unusable, falling back to CPU:', webglError);
+                await tf.setBackend('cpu');
+                await tf.ready();
+                faceDetector = await createFaceDetector();
+            }
+            console.log('Face detection ready on backend:', tf.getBackend());
+        }
+
+        function goToPage(pageId) {
+            document.querySelectorAll('.page').forEach(page => {
+                page.classList.remove('active');
+            });
+            document.getElementById(pageId).classList.add('active');
+            window.scrollTo(0, 0);
+        }
+
+        function selectPassportType(type) {
+            selectedPassportType = type;
+            // Visual feedback for selection
+            document.querySelectorAll('.passport-option').forEach(option => {
+                option.classList.remove('selected');
+            });
+            event.target.closest('.passport-option').classList.add('selected');
+
+            // Auto-advance after brief delay
+            setTimeout(() => {
+                goToPage('page-upload');
+            }, 500);
+        }
+
+        function setupDragAndDrop() {
+            const uploadArea = document.querySelector('.upload-zone');
+
+            uploadArea.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                uploadArea.classList.add('dragover');
+            });
+
+            uploadArea.addEventListener('dragleave', () => {
+                uploadArea.classList.remove('dragover');
+            });
+
+            uploadArea.addEventListener('drop', (e) => {
+                e.preventDefault();
+                uploadArea.classList.remove('dragover');
+                const files = e.dataTransfer.files;
+                if (files.length > 0) {
+                    handleFileUpload(files[0]);
+                }
+            });
+
+            document.getElementById('fileInput').addEventListener('change', (e) => {
+                if (e.target.files.length > 0) {
+                    handleFileUpload(e.target.files[0]);
+                }
+            });
+        }
+
+        function handleFileUpload(file) {
+            if (!file.type.startsWith('image/')) {
+                showError('Please select an image file.');
+                return;
+            }
+
+            const reader = new FileReader();
+            reader.onload = function (e) {
+                const img = new Image();
+                img.onload = function () {
+                    // Check minimum resolution requirements
+                    const minWidth = selectedPassportType === 'eu' ? 800 : 1200; // Minimum pixels needed
+                    const minHeight = selectedPassportType === 'eu' ? 1000 : 1200;
+                    
+                    if (img.width < minWidth || img.height < minHeight) {
+                        showError(`Image resolution too low. Please use an image at least ${minWidth}×${minHeight} pixels for proper quality passport photos.`);
+                        return;
+                    }
+
+                    originalImage = img;
+
+                    // Create resized version for processing (maintain aspect ratio)
+                    const maxSize = 600;
+                    const scale = Math.min(maxSize / Math.max(img.width, img.height), 1);
+
+                    if (scale < 1) {
+                        const canvas = document.createElement('canvas');
+                        const ctx = canvas.getContext('2d');
+                        // Maintain aspect ratio
+                        canvas.width = img.width * scale;
+                        canvas.height = img.height * scale;
+                        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+                        const processedImg = new Image();
+                        processedImg.onload = function () {
+                            processedImage = processedImg;
+                            showPreview();
+                        };
+                        processedImg.src = canvas.toDataURL();
+                    } else {
+                        processedImage = img;
+                        showPreview();
+                    }
+                };
+                img.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function showPreview() {
+            document.getElementById('previewImage').src = originalImage.src;
+            goToPage('page-preview');
+        }
+
+        async function processPhoto() {
+            if (!faceDetector) {
+                showError('Face detection system is initializing. Please wait a moment and try again.');
+                return;
+            }
+
+            showLoading(true);
+            hideError();
+
+            try {
+                const tempCanvas = document.createElement('canvas');
+                const tempCtx = tempCanvas.getContext('2d');
+                tempCanvas.width = processedImage.width;
+                tempCanvas.height = processedImage.height;
+                tempCtx.drawImage(processedImage, 0, 0);
+
+                // staticImageMode: true is essential for single photos. The default
+                // (false) runs the model in video/tracking mode, which expects a
+                // continuous stream and frequently returns no faces for a lone still
+                // image. Treating the input as a static image runs full detection.
+                const faces = await faceDetector.estimateFaces(tempCanvas, {
+                    flipHorizontal: false,
+                    staticImageMode: true
+                });
+
+                if (faces.length === 0) {
+                    throw new Error('No face detected in the photograph. Please ensure the image shows a clear, front-facing view of the subject.');
+                }
+
+                if (faces.length > 1) {
+                    throw new Error('Multiple faces detected in the photograph. Please use an image containing only one person.');
+                }
+
+                generatePassportPhoto(faces[0]);
+                
+                // Only go to result page if photo was successfully generated
+                if (finalPhotoData) {
+                    goToPage('page-result');
+                }
+
+            } catch (error) {
+                showError(error.message);
+            } finally {
+                showLoading(false);
+            }
+        }
+
+        function generatePassportPhoto(face) {
+            const specs = passportSpecs[selectedPassportType];
+
+            try {
+                // Get face landmarks and calculate positions
+                const bbox = getFaceBoundingBox(face.keypoints);
+                const scaleX = originalImage.width / processedImage.width;
+                const scaleY = originalImage.height / processedImage.height;
+
+                // Scale face coordinates to original image
+                const scaledBbox = {
+                    xMin: bbox.xMin * scaleX,
+                    yMin: bbox.yMin * scaleY,
+                    width: bbox.width * scaleX,
+                    height: bbox.height * scaleY
+                };
+
+                // Validate face detection results
+                if (scaledBbox.width <= 0 || scaledBbox.height <= 0) {
+                    throw new Error('Invalid face detection results. Please try a different photo with a clearer face.');
+                }
+
+                // Compensate for AI only detecting 75% of head height
+                const detectedHeadHeight = scaledBbox.height;
+                const actualHeadHeight = detectedHeadHeight / 0.75;
+                const actualTopY = scaledBbox.yMin - (actualHeadHeight - detectedHeadHeight);
+
+                const faceCenterX = scaledBbox.xMin + scaledBbox.width / 2;
+
+                // Validate face position
+                if (faceCenterX < 0 || faceCenterX > originalImage.width || actualTopY < 0) {
+                    throw new Error('Face position is invalid. Please use a photo where the face is clearly visible and centered.');
+                }
+
+                // Calculate crop dimensions based on face size and passport requirements
+                const targetFaceHeightPixels = specs.faceHeightMM * (specs.height / (selectedPassportType === 'eu' ? 45 : 51));
+                const cropScale = targetFaceHeightPixels / actualHeadHeight;
+                
+                // Validate crop scale
+                if (cropScale <= 0 || !isFinite(cropScale)) {
+                    throw new Error('Cannot calculate proper photo dimensions. Please use a higher quality photo with a clearer face.');
+                }
+                
+                // Calculate crop size maintaining passport aspect ratio
+                let cropHeight = specs.height / cropScale;
+                let cropWidth = specs.width / cropScale;
+
+                // Validate crop dimensions
+                if (cropWidth <= 0 || cropHeight <= 0 || !isFinite(cropWidth) || !isFinite(cropHeight)) {
+                    throw new Error('Invalid crop dimensions calculated. Please use a different photo.');
+                }
+
+                // Position with 1/4 free area above, 3/4 below
+                const totalFreeArea = cropHeight - actualHeadHeight;
+                const topFreeArea = totalFreeArea * 0.25;
+
+                let cropX = faceCenterX - cropWidth / 2;
+                let cropY = actualTopY - topFreeArea;
+
+                // Check if crop area would be too large for the image
+                if (cropWidth > originalImage.width * 2 || cropHeight > originalImage.height * 2) {
+                    throw new Error('Face is too small in the image. Please use a photo where the face takes up more of the frame.');
+                }
+
+                // Ensure crop area is within bounds
+                if (cropX < 0 || cropY < 0 || 
+                    cropX + cropWidth > originalImage.width || 
+                    cropY + cropHeight > originalImage.height) {
+                    
+                    // Calculate maximum possible crop that fits
+                    const maxCropWidth = Math.min(cropWidth, originalImage.width);
+                    const maxCropHeight = Math.min(cropHeight, originalImage.height);
+                    
+                    // Check if we can maintain aspect ratio
+                    const requiredAspectRatio = specs.width / specs.height;
+                    const availableAspectRatio = maxCropWidth / maxCropHeight;
+                    
+                    if (Math.abs(requiredAspectRatio - availableAspectRatio) > 0.01) {
+                        throw new Error('Image is too small or face is too close to edges. Please use a larger image with more space around the face.');
+                    }
+                    
+                    cropWidth = maxCropWidth;
+                    cropHeight = maxCropHeight;
+                    cropX = Math.max(0, Math.min(cropX, originalImage.width - cropWidth));
+                    cropY = Math.max(0, Math.min(cropY, originalImage.height - cropY));
+                }
+
+                // Final validation of crop parameters
+                if (cropX < 0 || cropY < 0 || cropWidth <= 0 || cropHeight <= 0 ||
+                    cropX + cropWidth > originalImage.width || cropY + cropHeight > originalImage.height) {
+                    throw new Error('Cannot create a valid crop area. Please use a different photo with better composition.');
+                }
+
+                // Create final passport photo
+                const canvas = document.getElementById('passportCanvas');
+                const ctx = canvas.getContext('2d');
+                
+                // Validate canvas context
+                if (!ctx) {
+                    throw new Error('Cannot create photo canvas. Please refresh the page and try again.');
+                }
+                
+                canvas.width = specs.width;
+                canvas.height = specs.height;
+
+                ctx.fillStyle = 'white';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                // Draw maintaining aspect ratio - no stretching
+                ctx.drawImage(
+                    originalImage,
+                    cropX, cropY, cropWidth, cropHeight,
+                    0, 0, specs.width, specs.height
+                );
+
+                // Validate that image was drawn
+                const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                const hasNonWhitePixels = imageData.data.some((value, index) => {
+                    // Check if any pixel is not white (skip alpha channel)
+                    if (index % 4 === 3) return false; // Skip alpha channel
+                    return value < 255;
+                });
+
+                if (!hasNonWhitePixels) {
+                    throw new Error('Photo generation failed - result is blank. Please try a different photo.');
+                }
+
+                // Store for download
+                finalPhotoData = canvas.toDataURL();
+                
+                // Validate final data
+                if (!finalPhotoData || finalPhotoData === 'data:,') {
+                    throw new Error('Failed to generate downloadable photo. Please try again.');
+                }
+
+            } catch (error) {
+                console.error('Photo generation error:', error);
+                showError(error.message);
+                showLoading(false); // Make sure loading is hidden
+                return; // Don't proceed to result page
+            }
+        }
+
+        function getFaceBoundingBox(keypoints) {
+            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+
+            keypoints.forEach(point => {
+                minX = Math.min(minX, point.x);
+                minY = Math.min(minY, point.y);
+                maxX = Math.max(maxX, point.x);
+                maxY = Math.max(maxY, point.y);
+            });
+
+            return { xMin: minX, yMin: minY, width: maxX - minX, height: maxY - minY };
+        }
+
+        function downloadPhoto() {
+            if (finalPhotoData) {
+                const link = document.createElement('a');
+                link.download = `passport_photo_${selectedPassportType}.png`;
+                link.href = finalPhotoData;
+                link.click();
+            }
+        }
+
+        function startOver() {
+            originalImage = null;
+            processedImage = null;
+            finalPhotoData = null;
+            selectedPassportType = null;
+            location.reload();
+        }
+
+        function showLoading(show) {
+            document.getElementById('loading').classList.toggle('active', show);
+        }
+
+        function showWarning(message) {
+            const warningDiv = document.getElementById('warning');
+            warningDiv.textContent = message;
+            warningDiv.style.display = 'block';
+        }
+
+        function hideWarning() {
+            const warningDiv = document.getElementById('warning');
+            if (warningDiv) {
+                warningDiv.style.display = 'none';
+            }
+        }
+
+        function showError(message) {
+            const errorDiv = document.getElementById('error');
+            errorDiv.textContent = message;
+            errorDiv.style.display = 'block';
+        }
+
+        function hideError() {
+            document.getElementById('error').style.display = 'none';
+            hideWarning();
+        }
+    </script>
+</body>
+
+</html>
